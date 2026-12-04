@@ -1,134 +1,99 @@
 #pragma once
-#include <Arduino.h>
-#include <random>
-#include <cmath>
+#include "detail/Random.h"
 
-/**
- * @class Normal
- * @brief Univariate normal (Gaussian) distribution using double precision.
- *
- * Supports sampling, PDF evaluation, and RNG reseeding.
+/** @file Normal.h
+ *  @brief Scalar normal sampling and density evaluation.
  */
-class Normal
-{
+
+namespace randuino {
+/** @brief Scalar Gaussian distribution parameterized by mean and variance.
+ *
+ *  @tparam Scalar float or double.
+ */
+template<class Scalar> class NormalDistribution {
 public:
-    /**
-     * @brief Construct an uninitialized normal distribution.
-     *
-     * After construction, call `init(mean, variance)` before using.
-     */
-    Normal();
+    /** @brief Construct an unconfigured distribution without accessing the board. */
+    NormalDistribution() = default;
 
-    /**
-     * @brief Initialize the distribution with mean and variance.
+    /** @brief Set the mean and variance and discard any cached Gaussian sample.
      *
-     * @param mean Mean value of the distribution
-     * @param variance Variance of the distribution (must be > 0)
-     * @return true if initialization succeeds, false if variance <= 0
+     *  @param mean Finite distribution mean.
+     *  @param variance Finite, strictly positive variance in squared units.
+     *  @return True on success. Invalid inputs preserve the previous configuration and sequence.
      */
-    bool init(double mean, double variance);
+    bool init(Scalar mean, Scalar variance)
+    {
+        if (!isfinite(mean) || !isfinite(variance) || !(variance > 0))
+            return false;
+        const Scalar stddev = randuino_detail::Math<Scalar>::sqrt(variance);
+        if (!(stddev > 0))
+            return false;
+        mean_ = mean;
+        stddev_ = stddev;
+        logNorm_ = -Scalar(0.9189385332046727418) - randuino_detail::Math<Scalar>::log(stddev_);
+        normal_.reset();
+        return true;
+    }
 
-    /**
-     * @brief Reseed the internal RNG using system entropy.
-     *
-     * Uses a platform-appropriate entropy source for unpredictable sequences.
+    /** @brief Check whether the distribution has usable parameters.
+     *  @return True after a successful init().
      */
-    void reseed();
+    bool ready() const { return stddev_ > 0; }
 
-    /**
-     * @brief Reseed the internal RNG with a fixed seed.
-     *
-     * Allows repeatable sequences for debugging or testing.
-     *
-     * @param seed 32-bit seed value
-     */
-    void reseed(uint32_t seed);
+    /** @brief Reseed from the board and discard any cached Gaussian sample. */
+    void reseed() { reseed(generateSeed()); }
 
-    /**
-     * @brief Draw a random sample from the normal distribution.
-     *
-     * @return Random sample with specified mean and variance
+    /** @brief Restart the sequence and discard any cached Gaussian sample.
+     *  @param seed Any 32-bit unsigned value, including zero.
      */
-    double sample();
+    void reseed(uint32_t seed)
+    {
+        engine_.seed(seed);
+        normal_.reset();
+    }
 
-    /**
-     * @brief Evaluate the probability density function (PDF) at a point.
+    /** @brief Draw a sample, acquiring an automatic seed on the first draw if needed.
      *
-     * @param x Value at which to evaluate the PDF
-     * @return PDF value at x
+     *  @return A Gaussian sample, or zero before init().
      */
-    double pdf(double x);
+    Scalar sample()
+    {
+        if (!ready())
+            return 0;
+        engine_.ensureSeeded();
+        return mean_ + stddev_ * normal_.draw(engine_);
+    }
+
+    /** @brief Evaluate the probability density.
+     *  @param x Evaluation point.
+     *  @return The density, or zero for non-finite input or before init().
+     */
+    Scalar pdf(Scalar x) const { return randuino_detail::Math<Scalar>::exp(logPdf(x)); }
+
+    /** @brief Evaluate the natural logarithm of the probability density.
+     *  @param x Evaluation point.
+     *  @return The log density, or negative infinity for non-finite input or before init().
+     */
+    Scalar logPdf(Scalar x) const
+    {
+        if (!ready() || !isfinite(x))
+            return -INFINITY;
+        const Scalar difference = x - mean_;
+        const Scalar z = isfinite(difference) ? difference / stddev_ : x / stddev_ - mean_ / stddev_;
+        return logNorm_ - Scalar(0.5) * z * z;
+    }
 
 private:
-    bool ready_;       /**< True if the distribution is initialized */
-
-    double mean_;      /**< Mean of the distribution */
-    double stddev_;    /**< Standard deviation (sqrt(variance)) */
-    double norm_const_;/**< 1 / (sqrt(2 * pi) * stddev) for PDF computation */
-
-    std::mt19937 rng_;                  /**< Random number generator */
-    std::normal_distribution<double> normal_; /**< Internal normal distribution */
+    Scalar mean_ = 0;
+    Scalar stddev_ = 0;
+    Scalar logNorm_ = 0;
+    randuino_detail::Engine engine_;
+    randuino_detail::StandardNormal<Scalar> normal_;
 };
+} // namespace randuino
 
-/**
- * @class Normalf
- * @brief Univariate normal (Gaussian) distribution using float precision.
- *
- * Supports sampling, PDF evaluation, and RNG reseeding in float precision.
- */
-class Normalf
-{
-public:
-    /**
-     * @brief Construct an uninitialized float-precision normal distribution.
-     *
-     * After construction, call `init(mean, variance)` before using.
-     */
-    Normalf();
+/** @brief Scalar normal distribution using double precision. */
+class Normal : public randuino::NormalDistribution<double> {};
 
-    /**
-     * @brief Initialize the distribution with mean and variance.
-     *
-     * @param mean Mean value of the distribution
-     * @param variance Variance of the distribution (must be > 0)
-     * @return true if initialization succeeds, false if variance <= 0
-     */
-    bool init(float mean, float variance);
-
-    /**
-     * @brief Reseed the internal RNG using system entropy.
-     */
-    void reseed();
-
-    /**
-     * @brief Reseed the internal RNG with a fixed seed.
-     *
-     * @param seed 32-bit seed value
-     */
-    void reseed(uint32_t seed);
-
-    /**
-     * @brief Draw a random sample from the normal distribution.
-     *
-     * @return Random sample with specified mean and variance
-     */
-    float sample();
-
-    /**
-     * @brief Evaluate the probability density function (PDF) at a point.
-     *
-     * @param x Value at which to evaluate the PDF
-     * @return PDF value at x
-     */
-    float pdf(float x);
-
-private:
-    bool ready_;       /**< True if the distribution is initialized */
-
-    float mean_;       /**< Mean of the distribution */
-    float stddev_;     /**< Standard deviation (sqrt(variance)) */
-    float norm_const_; /**< 1 / (sqrt(2 * pi) * stddev) for PDF computation */
-
-    std::mt19937 rng_;                 /**< Random number generator */
-    std::normal_distribution<float> normal_; /**< Internal normal distribution */
-};
+/** @brief Scalar normal distribution using float precision. */
+class Normalf : public randuino::NormalDistribution<float> {};

@@ -1,145 +1,86 @@
 #pragma once
-#include <Arduino.h>
-#include <random>
+#include "detail/Random.h"
 
-/**
- * @class Uniform
- * @brief Univariate continuous uniform distribution (double precision).
- *
- * Represents a uniform distribution on the interval [min, max).
- * Allows sampling and PDF evaluation. Supports reseeding of the RNG.
+/** @file Uniform.h
+ *  @brief Continuous, half-open scalar uniform distributions.
  */
-class Uniform
-{
+
+namespace randuino {
+/** @brief Scalar uniform distribution on [minimum, maximum).
+ *
+ *  @tparam Scalar float or double.
+ */
+template<class Scalar> class UniformDistribution {
 public:
-    /**
-     * @brief Construct an uninitialized uniform distribution.
-     *
-     * After construction, call `init(min, max)` before using.
-     */
-    Uniform();
+    /** @brief Construct an unconfigured distribution without accessing the board. */
+    UniformDistribution() = default;
 
-    /**
-     * @brief Initialize the uniform distribution.
-     * 
-     * Sets the lower and upper bounds and prepares internal data structures.
+    /** @brief Set the finite endpoints of the distribution.
      *
-     * @param min Lower bound of the uniform distribution
-     * @param max Upper bound (must be greater than min)
-     * @return true if initialization succeeds, false if max <= min
+     *  @param minimum Inclusive lower endpoint.
+     *  @param maximum Exclusive upper endpoint, greater than minimum.
+     *  @return True on success. An invalid range preserves the previous configuration.
      */
-    bool init(double min, double max);
+    bool init(Scalar minimum, Scalar maximum)
+    {
+        if (!interval_.init(minimum, maximum))
+            return false;
+        density_ = interval_.density();
+        logDensity_ = static_cast<Scalar>(-interval_.logWidth());
+        ready_ = true;
+        return true;
+    }
 
-    /**
-     * @brief Reseed the internal RNG using system entropy.
-     *
-     * Uses a platform-appropriate entropy source to reseed the random number generator.
+    /** @brief Check whether the bounds have been initialized.
+     *  @return True after a successful init().
      */
-    void reseed();
+    bool ready() const { return ready_; }
 
-    /**
-     * @brief Reseed the internal RNG with a fixed seed.
-     *
-     * Allows repeatable sequences of samples for debugging or testing.
-     *
-     * @param seed 32-bit seed value
-     */
-    void reseed(uint32_t seed);
+    /** @brief Reseed with the board's best-effort seed source. */
+    void reseed() { reseed(generateSeed()); }
 
-    /**
-     * @brief Draw a random sample from the distribution.
-     *
-     * @return Random sample uniformly distributed in [min, max)
+    /** @brief Restart the pseudo-random sequence with a fixed seed.
+     *  @param seed Any 32-bit unsigned value, including zero.
      */
-    double sample();
+    void reseed(uint32_t seed) { engine_.seed(seed); }
 
-    /**
-     * @brief Evaluate the probability density function (PDF) at a point.
+    /** @brief Draw a sample, acquiring an automatic seed on the first draw if needed.
      *
-     * For a uniform distribution, the PDF is 1/(max - min) if x is within [min, max),
-     * and 0 otherwise.
-     *
-     * @param x Point at which to evaluate the PDF
-     * @return PDF value at x
+     *  @return A value in [minimum, maximum), or zero before init().
      */
-    double pdf(double x);
+    Scalar sample()
+    {
+        if (!ready_)
+            return 0;
+        engine_.ensureSeeded();
+        return interval_.map(randuino_detail::Math<Scalar>::unit(engine_));
+    }
+
+    /** @brief Evaluate the probability density.
+     *
+     *  @param x Evaluation point.
+     *  @return Density in the interval, or zero outside it, for NaN, or before init().
+     */
+    Scalar pdf(Scalar x) const { return ready_ && interval_.contains(x) ? density_ : Scalar(0); }
+
+    /** @brief Evaluate the natural logarithm of the probability density.
+     *
+     *  @param x Evaluation point.
+     *  @return Log density in the interval. Zero-density cases return negative infinity.
+     */
+    Scalar logPdf(Scalar x) const { return ready_ && interval_.contains(x) ? logDensity_ : -INFINITY; }
 
 private:
-    bool ready_;  /**< True if the distribution is initialized */
-
-    double min_;       /**< Lower bound */
-    double max_;       /**< Upper bound */
-    double inv_range_; /**< Cached 1/(max - min) for fast PDF computation */
-
-    std::mt19937 rng_;                        /**< Random number generator */
-    std::uniform_real_distribution<double> uniform_; /**< Internal uniform distribution */
+    randuino_detail::Interval<Scalar> interval_;
+    randuino_detail::Engine engine_;
+    Scalar density_ = 0;
+    Scalar logDensity_ = 0;
+    bool ready_ = false;
 };
+} // namespace randuino
 
-/**
- * @class Uniformf
- * @brief Univariate continuous uniform distribution (float precision).
- *
- * Represents a uniform distribution on the interval [min, max).
- * Supports sampling and PDF evaluation in float precision.
- */
-class Uniformf
-{
-public:
-    /**
-     * @brief Construct an uninitialized uniform distribution (float precision).
-     *
-     * After construction, call `init(min, max)` before using.
-     */
-    Uniformf();
+/** @brief Scalar uniform distribution using double precision. */
+class Uniform : public randuino::UniformDistribution<double> {};
 
-    /**
-     * @brief Initialize the uniform distribution (float precision).
-     * 
-     * @param min Lower bound of the uniform distribution
-     * @param max Upper bound (must be greater than min)
-     * @return true if initialization succeeds, false otherwise
-     */
-    bool init(float min, float max);
-
-    /**
-     * @brief Reseed the internal RNG using system entropy.
-     *
-     * Uses a platform-appropriate entropy source to reseed the random number generator.
-     */
-    void reseed();
-
-    /**
-     * @brief Reseed the internal RNG with a fixed seed.
-     *
-     * @param seed 32-bit seed value for repeatable sequences
-     */
-    void reseed(uint32_t seed);
-
-    /**
-     * @brief Draw a random sample from the distribution.
-     *
-     * @return Random sample uniformly distributed in [min, max)
-     */
-    float sample();
-
-    /**
-     * @brief Evaluate the probability density function (PDF) at a point.
-     *
-     * For a uniform distribution, the PDF is 1/(max - min) if x is within [min, max),
-     * and 0 otherwise.
-     *
-     * @param x Point at which to evaluate the PDF
-     * @return PDF value at x
-     */
-    float pdf(float x);
-
-private:
-    bool ready_;  /**< True if the distribution is initialized */
-
-    float min_;       /**< Lower bound */
-    float max_;       /**< Upper bound */
-    float inv_range_; /**< Cached 1/(max - min) for fast PDF computation */
-
-    std::mt19937 rng_;                        /**< Random number generator */
-    std::uniform_real_distribution<float> uniform_; /**< Internal uniform distribution */
-};
+/** @brief Scalar uniform distribution using float precision. */
+class Uniformf : public randuino::UniformDistribution<float> {};
